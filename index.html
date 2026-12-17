@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#111214" id="metaThemeColor">
+  <meta name="description" content="Cognisant — calm, private conversations.">
+  <title>Cognisant · Social messaging</title>
+  <link rel="icon" type="image/svg+xml" href="assets/logo.svg">
+  <link rel="preload" href="assets/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/jakarta-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css?v=36">
+</head>
+<body>
+  <div class="ambient" aria-hidden="true">
+    <span class="ambient-grid"></span>
+    <span class="orb orb-one"></span>
+    <span class="orb orb-two"></span>
+    <span class="orb orb-three"></span>
+  </div>
+
+  <div class="stage">
+    <div class="device">
+      <span class="side-key key-vol-up" aria-hidden="true"></span>
+      <span class="side-key key-vol-down" aria-hidden="true"></span>
+      <span class="side-key key-power" aria-hidden="true"></span>
+
+      <div class="phone">
+        <div class="phone-screen" id="phoneScreen">
+          <div class="status-bar" aria-hidden="true">
+            <span class="status-time" id="statusTime">9:41</span>
+            <span class="camera-hole"></span>
+            <div class="status-right">
+              <svg class="status-ico" viewBox="0 0 24 24" fill="currentColor"><rect x="2" y="14" width="3" height="6" rx="1"/><rect x="7" y="11" width="3" height="9" rx="1"/><rect x="12" y="7.5" width="3" height="12.5" rx="1"/><rect x="17" y="4" width="3" height="16" rx="1" opacity=".45"/></svg>
+              <svg class="status-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M2.5 8.8a15 15 0 0 1 19 0"/><path d="M5.8 12.3a10 10 0 0 1 12.4 0"/><path d="M9 15.7a5 5 0 0 1 6 0"/><circle cx="12" cy="19" r="1.1" fill="currentColor" stroke="none"/></svg>
+              <span class="battery"><span class="battery-fill" style="width:78%"></span></span>
+            </div>
+          </div>
+
+          <main class="app" id="app"></main>
+
+          <div class="android-bar" aria-hidden="true"><span></span></div>
+          <div class="overlay-root" id="overlayRoot"></div>
+          <div class="toast-root" id="toastRoot" aria-live="polite" aria-atomic="false"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <noscript>
+    <div class="noscript">Cognisant needs JavaScript to run. Turn it on and reload this page.</div>
+  </noscript>
+
+  <script src="js/icons.js?v=36"></script>
+  <script src="vendor/supabase.js?v=36"></script>
+  <script src="js/store.js?v=36"></script>
+  <script src="js/ui.js?v=36"></script>
+  <script src="js/security.js?v=36"></script>
+  <script src="js/auth.js?v=36"></script>
+  <script src="js/messages.js?v=36"></script>
+  <script src="js/chat.js?v=36"></script>
+  <script src="js/social.js?v=36"></script>
+  <script src="js/profile.js?v=36"></script>
+  <script src="js/calls.js?v=36"></script>
+  <script src="js/automation.js?v=36"></script>
+  <script src="js/protection.js?v=36"></script>
+  <script src="js/assistant.js?v=36"></script>
+  <script src="js/owner.js?v=36"></script>
+  <script src="js/main.js?v=36"></script>
+</body>
+</html>
