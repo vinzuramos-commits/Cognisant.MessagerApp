@@ -451,7 +451,18 @@ a { color: inherit; }
 .msg-tick { display: inline-flex; }
 .msg-tick .ic { width: 14px; height: 14px; }
 .bubble.me .msg-tick { color: rgba(255, 255, 255, .85); }
-.bubble.me .msg-tick.read { color: #E5E7EB; }
+.bubble.me .msg-tick.read { color: #fff; }
+.bubble.me .msg-tick.delivered { color: rgba(255, 255, 255, .85); }
+.msg-fail { display: inline-flex; align-items: center; gap: 3px; border: 0; background: rgba(0, 0, 0, .28); color: #FEE2E2; font: inherit; font-size: 10px; font-weight: 650; padding: 2px 6px; border-radius: 8px; cursor: pointer; }
+.msg-fail .ic { width: 12px; height: 12px; }
+.bubble.me.out-failed { background: linear-gradient(135deg, #7F1D1D, #991B1B); }
+.bubble.me.out-sending { opacity: .85; }
+.typing-bubble { display: inline-flex; align-items: center; gap: 6px; padding: 9px 13px; font-size: 12px; color: var(--muted); }
+.typing-dots { display: inline-flex; gap: 3px; }
+.typing-dots i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; display: inline-block; animation: cgTyping 1.1s infinite ease-in-out; }
+.typing-dots i:nth-child(2) { animation-delay: .15s; }
+.typing-dots i:nth-child(3) { animation-delay: .3s; }
+@keyframes cgTyping { 0%, 60%, 100% { opacity: .3; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-2px); } }
 .bubble-more { width: 24px; height: 24px; border-radius: 50%; border: 0; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; flex: none; opacity: .5; padding: 0; }
 .bubble-more .ic { width: 15px; height: 15px; }
 .bubble-more:hover { opacity: 1; background: var(--surf2); }
@@ -461,6 +472,10 @@ a { color: inherit; }
 .msg-row.them .reaction-chip { left: 8px; }
 .seen-row { align-self: flex-end; font-size: 10.5px; font-weight: 650; color: var(--muted); padding: 1px 6px 0; margin-top: -2px; letter-spacing: .01em; }
 .seen-row.read { color: #A1A1AA; }
+.seen-row.delivered { color: #A1A1AA; }
+.mini-ticks.delivered { color: var(--muted); }
+.mini-ticks.sending { color: var(--muted); }
+.mini-ticks.failed { color: #F87171; }
 .chat-screen.has-wall .seen-row { color: #CBD5E1; text-shadow: 0 1px 4px rgba(0, 0, 0, .85); }
 .chat-screen.has-wall .seen-row.read { color: #E5E7EB; }
 .link-card { display: flex; gap: 8px; align-items: stretch; margin-top: 6px; padding: 6px; border-radius: 12px; background: rgba(255, 255, 255, .13); border: 1px solid rgba(255, 255, 255, .16); color: inherit; text-align: left; cursor: pointer; width: 100%; font: inherit; }
@@ -2957,6 +2972,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
       const chatRow = chatRowById.get(chatId);
       if (!meMember || !other || !chatRow || !profById.has(other.user_id)) return;
       const otherRead = ts(other.last_read_at);
+      const otherDelivered = ts(other.last_delivered_at);
       const myRead = ts(meMember.last_read_at);
       const local = CG.chatLocal(chatId);
       const msgs = (msgsByChat.get(chatId) || []).slice().sort((a, b) => ts(a.created_at) - ts(b.created_at)).map((m) => {
@@ -2973,6 +2989,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
         if (anyReact) msg.reaction = anyReact.emoji;
         if (mine && !msg.unsent) {
           if (otherRead && otherRead >= mts) { msg.status = 'read'; msg.readAt = otherRead; }
+          else if (otherDelivered && otherDelivered >= mts) msg.status = 'delivered';
           else msg.status = 'sent';
         }
         return msg;
@@ -3115,6 +3132,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     }
     CG.raw = data;
     CG.db = buildCache(data);
+    markDelivered(data, uid);
     CG.peopleCache = {};
     CG._hasHydrated = true;
     CG.lastLoadError = results[0].error || null;
@@ -3146,6 +3164,56 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     rtChannel = null;
   }
 
+  /* Tell the other person's client that their messages reached this device.
+     Runs after every hydrate. If migration v23 is not applied yet, skip it quietly. */
+  const deliveredSent = {};
+  let deliveredNoCol = false;
+  function markDelivered(data, uid) {
+    if (deliveredNoCol || !sb) return;
+    const newestByChat = new Map();
+    (data.messages || []).forEach((m) => {
+      if (m.sender_id === uid) return;
+      const cur = newestByChat.get(m.chat_id);
+      if (!cur || ts(m.created_at) > ts(cur)) newestByChat.set(m.chat_id, m.created_at);
+    });
+    (data.chat_members || []).forEach((cm) => {
+      if (cm.user_id !== uid) return;
+      const newest = newestByChat.get(cm.chat_id);
+      if (!newest) return;
+      if (ts(newest) <= ts(cm.last_delivered_at)) return;
+      if (deliveredSent[cm.chat_id] === newest) return;
+      deliveredSent[cm.chat_id] = newest;
+      sb.from('chat_members').update({ last_delivered_at: newest }).eq('chat_id', cm.chat_id).eq('user_id', uid).then((r) => {
+        if (!r || !r.error) return;
+        const msg = String(r.error.message || '');
+        if (r.error.code === '42703' || r.error.code === 'PGRST204' || /last_delivered_at/i.test(msg)) deliveredNoCol = true;
+        else console.warn('Cognisant delivered:', msg);
+      });
+    });
+  }
+
+  /* Back online: reconnect realtime, load saved messages in order, then send queued messages. */
+  let reconnecting = false;
+  CG.onReconnect = async function () {
+    if (!CG.currentId || !sb || reconnecting) return;
+    reconnecting = true;
+    try {
+      if (CG.startTypingInbox) { CG.stopTypingInbox(); CG.startTypingInbox(); }
+      unsubscribeRealtime();
+      subscribeRealtime();
+      await CG.hydrate();
+      if (CG.retryOutbox) await CG.retryOutbox();
+    } catch (e) {
+      console.warn('Cognisant reconnect:', e);
+    } finally {
+      reconnecting = false;
+    }
+  };
+  CG.onVisible = function () {
+    if (!CG.currentId || !sb) return;
+    CG.hydrate().catch((e) => console.warn('Cognisant refresh:', e)).then(() => { if (CG.retryOutbox) CG.retryOutbox(); });
+  };
+
   /* ---------- auth ---------- */
   async function ensureProfile(user) {
     if (!sb || !user) return;
@@ -3173,6 +3241,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     unsubscribeRealtime();
     clearTimeout(rtTimer);
     if (CG.stopCallInbox) CG.stopCallInbox();
+    if (CG.stopTypingInbox) CG.stopTypingInbox();
     if (CG.call && CG.endCall) CG.endCall(false);
     CG.currentId = null;
     CG.email = '';
@@ -3219,6 +3288,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     await CG.hydrate();
     subscribeRealtime();
     if (CG.startCallInbox) CG.startCallInbox();
+    if (CG.startTypingInbox) CG.startTypingInbox();
     CG.touchPresence();
     return { ok: true, user: user };
   };
@@ -3287,6 +3357,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     await CG.hydrate();
     subscribeRealtime();
     if (CG.startCallInbox) CG.startCallInbox();
+    if (CG.startTypingInbox) CG.startTypingInbox();
     CG.touchPresence();
     return { ok: true, user: user };
   };
@@ -3308,6 +3379,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
         await CG.hydrate();
         subscribeRealtime();
         if (CG.startCallInbox) CG.startCallInbox();
+    if (CG.startTypingInbox) CG.startTypingInbox();
         CG.touchPresence();
       }
     } catch (e) { console.warn('Cognisant boot:', e); }
@@ -3324,6 +3396,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
               await CG.hydrate();
               subscribeRealtime();
               if (CG.startCallInbox) CG.startCallInbox();
+    if (CG.startTypingInbox) CG.startTypingInbox();
               if (CG.route.screen === 'auth' && CG.enterApp) {
                 if (CG.isLocked && CG.isLocked(CG.currentId)) CG.showLockScreen(() => CG.enterApp(''));
                 else CG.enterApp('');
@@ -4306,6 +4379,101 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     }
     CG.hydrate().catch((e) => console.warn('Cognisant refresh:', e));
     return { ok: true };
+  };
+
+  /* ---------- outbox: saved messages that wait for a connection, with safe retries ---------- */
+  const outboxBusy = {};
+  function outboxAll() {
+    if (typeof localStorage === 'undefined') return [];
+    try {
+      const list = JSON.parse(localStorage.getItem('cg_outbox_' + (CG.currentId || 'anon')) || '[]');
+      if (!Array.isArray(list)) return [];
+      /* A message left in "sending" by a closed app becomes a failed message that can be retried. */
+      return list.map((e) => (e && e.state === 'sending' && !outboxBusy[e.cid] ? Object.assign({}, e, { state: 'failed', error: 'Not sent yet. Tap retry.' }) : e));
+    } catch (e) { return []; }
+  }
+  function outboxSave(list) {
+    if (typeof localStorage === 'undefined') return;
+    try { localStorage.setItem('cg_outbox_' + (CG.currentId || 'anon'), JSON.stringify(list)); } catch (e) { /* ignore */ }
+  }
+  function outboxNotify() { if (CG.onDataChanged) { try { CG.onDataChanged(); } catch (e) { console.warn(e); } } }
+  CG.outbox = function () { return outboxAll(); };
+  CG.outboxFor = function (chatId) { return outboxAll().filter((e) => e && e.chatId === chatId).sort((a, b) => a.ts - b.ts); };
+
+  function sendErrorText(error) {
+    const m = String((error && error.message) || '');
+    if (/rate_limited/i.test(m)) return 'Slow down a little. You can send messages again in a minute.';
+    if (/flood_detected/i.test(m)) return 'Repeated identical messages are blocked. You were muted for a short time.';
+    if (/muted/i.test(m)) return 'You are muted for a short time.';
+    if (/account_banned/i.test(m)) return 'Your account is banned.';
+    if (/account_suspended/i.test(m)) return 'Your account is suspended.';
+    if (/maintenance_mode/i.test(m)) return 'Cognisant is in maintenance mode right now.';
+    if (/file_type_blocked|file_quarantined/i.test(m)) return 'This file type is blocked for safety reasons.';
+    if (/ip_blocked/i.test(m)) return 'This network is blocked.';
+    return 'Message not sent. Check your connection and try again.';
+  }
+
+  async function attemptOutbox(cid) {
+    const list = outboxAll();
+    const entry = list.find((e) => e.cid === cid);
+    if (!entry || outboxBusy[cid]) return { ok: false, error: (entry && entry.error) || 'Not sent yet.' };
+    if (!CG.me() || !sb) return { ok: false, error: 'Not logged in.' };
+    outboxBusy[cid] = true;
+    entry.state = 'sending'; entry.error = '';
+    outboxSave(list); outboxNotify();
+    let res;
+    try { res = await sb.from('messages').insert(entry.row); } catch (e) { res = { error: e }; }
+    let err = res && res.error;
+    /* Before migration v23 runs, send without the new columns so messages still arrive. */
+    if (err && (err.code === 'PGRST204' || /client_id|effect/i.test(String(err.message || '')))) {
+      const row2 = Object.assign({}, entry.row);
+      delete row2.client_id;
+      if (row2.effect && /effect/i.test(String(err.message || ''))) delete row2.effect;
+      try { res = await sb.from('messages').insert(row2); } catch (e2) { res = { error: e2 }; }
+      err = res && res.error;
+    }
+    outboxBusy[cid] = false;
+    /* A duplicate key means an earlier try saved it. Treat it as sent. */
+    const dup = err && (err.code === '23505' || /duplicate key/i.test(String(err.message || '')));
+    if (err && !dup) {
+      const cur = outboxAll();
+      const e2 = cur.find((e) => e.cid === cid);
+      const text = sendErrorText(err);
+      if (e2) { e2.state = 'failed'; e2.tries = (e2.tries || 0) + 1; e2.error = text; outboxSave(cur); }
+      outboxNotify();
+      return { ok: false, error: text };
+    }
+    outboxSave(outboxAll().filter((e) => e.cid !== cid));
+    await CG.hydrate();
+    outboxNotify();
+    return { ok: true };
+  }
+
+  CG.queueChatMessage = function (chatId, payload) {
+    if (!CG.me() || !sb) return { ok: false, error: 'Not logged in.' };
+    payload = payload || {};
+    const text = String(payload.text || '').slice(0, 2000);
+    if (!text.trim()) return { ok: false, error: 'Type a message first.' };
+    const cid = CG.uid('out');
+    const row = { chat_id: chatId, sender_id: CG.currentId, kind: 'text', body: text, media_url: '', media_name: '', client_id: cid };
+    const effect = String(payload.effect || '').slice(0, 20);
+    if (effect) row.effect = effect;
+    const list = outboxAll();
+    list.push({ cid: cid, chatId: chatId, row: row, ts: Date.now(), tries: 0, state: 'sending', error: '' });
+    outboxSave(list);
+    outboxNotify();
+    attemptOutbox(cid).catch((e) => console.warn('Cognisant send:', e));
+    return { ok: true, cid: cid };
+  };
+  CG.retryOutboxMsg = function (cid) { return attemptOutbox(cid); };
+  CG.retryOutbox = async function (chatId) {
+    const list = outboxAll().filter((e) => e && (!chatId || e.chatId === chatId)).sort((a, b) => a.ts - b.ts);
+    let last = { ok: true };
+    for (let i = 0; i < list.length; i += 1) {
+      last = await attemptOutbox(list[i].cid);
+      if (!last.ok) break;
+    }
+    return last;
   };
 
   CG.unsendMessage = async function (msgId) {
@@ -5769,10 +5937,21 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     const contact = CG.person(chat.contactId);
     if (!contact) return '';
     const last = lastRealMessage(chat);
-    const preview = previewOf(chat);
+    let preview = previewOf(chat);
+    let outbox = [];
+    try { outbox = CG.outboxFor ? CG.outboxFor(chat.id) : []; } catch (e) { outbox = []; }
+    const lastOut = outbox.length ? outbox[outbox.length - 1] : null;
+    const useOut = Boolean(lastOut && (!last || lastOut.ts >= last.ts));
+    if (useOut) {
+      const body = String((lastOut.row && lastOut.row.body) || '').replace(/\s+/g, ' ').trim();
+      preview = { icon: '', text: (lastOut.state === 'failed' ? 'Not sent · ' : 'Sending · ') + (body.slice(0, 80) || 'Message') };
+    }
     const unread = chat.unread || 0;
-    const outgoing = Boolean(last && last.from === 'me');
-    const time = last ? CG.listTime(last.ts) : CG.listTime(chat.updatedAt);
+    const outgoing = useOut || Boolean(last && last.from === 'me');
+    const time = useOut ? CG.listTime(lastOut.ts) : (last ? CG.listTime(last.ts) : CG.listTime(chat.updatedAt));
+    const tickState = useOut ? (lastOut.state === 'failed' ? 'failed' : 'sending') : (last ? (last.status || 'sent') : '');
+    const tickIcon = tickState === 'failed' ? 'info' : tickState === 'sending' ? 'clock' : tickState === 'sent' ? 'check' : 'check-check';
+    const tickCls = ['read', 'delivered', 'failed', 'sending'].indexOf(tickState) >= 0 ? tickState : '';
     const displayName = chat.nickname || contact.name;
     return '<div class="chat-item ' + (unread ? 'unread ' : '') + (chat.blur ? 'blurred ' : '') + '">' +
               '<button type="button" class="chat-av-btn" data-action="open-friend-profile" data-contact="' + CG.esc(contact.id) + '" data-name="' + CG.esc(contact.name || '') + '" data-username="' + CG.esc(contact.username || '') + '" data-avatar="' + CG.esc(contact.avatar || '') + '" aria-label="Open @' + CG.esc(contact.username) + ' profile">' + CG.avatarWithDot(contact, 'list') + '</button>' +
@@ -5780,7 +5959,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
         '<span class="chat-main">' +
           '<span class="chat-line"><span class="chat-name">' + CG.esc(displayName) + '</span><span class="chat-time">' + time + '</span></span>' +
           '<span class="chat-line">' +
-            '<span class="chat-preview">' + (outgoing && last ? '<span class="mini-ticks ' + (last.status === 'read' ? 'read' : '') + '">' + CG.icon(last.status === 'read' ? 'check-check' : 'check') + '</span>' : '') +
+            '<span class="chat-preview">' + (outgoing ? '<span class="mini-ticks ' + tickCls + '">' + CG.icon(tickIcon) + '</span>' : '') +
             (preview.icon ? CG.icon(preview.icon, 'mini-ic') : '') + '<span class="preview-text">' + CG.esc(preview.text) + '</span></span>' +
             (unread ? '<span class="unread-badge ' + (chat.muted ? 'muted' : '') + '">' + (unread > 99 ? '99+' : unread) + '</span>' : (chat.markUnread ? '<span class="unread-dot" aria-label="Marked unread"></span>' : '')) +
           '</span>' +
@@ -6413,7 +6592,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     if (body) body.scrollTop = body.scrollHeight;
   }
 
-  /* Status of my last message, from the other person's last_read_at. */
+  /* Status of my last message: Sent, Delivered (reached their device) or Seen. */
   function seenRowInfo(chat) {
     const msgs = chat.messages || [];
     let last = null;
@@ -6424,6 +6603,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
       if (me.settings.readReceipts) return { show: true, text: CG.seenLabel(last.readAt || last.ts) || 'Seen', cls: 'read' };
       return { show: true, text: 'Delivered', cls: 'delivered' };
     }
+    if (last.status === 'delivered') return { show: true, text: 'Delivered', cls: 'delivered' };
     return { show: true, text: 'Sent', cls: 'sent' };
   }
   CG.updateSeenRow = function () {
@@ -6436,6 +6616,18 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     row.textContent = info.show ? info.text : '';
     row.hidden = !info.show;
   };
+
+  /* Tick or retry control for my messages: Sending, Sent, Delivered, Read, Not sent. */
+  function tickHTML(m) {
+    if (!m || m.from !== 'me') return '';
+    if (m.status === 'failed') {
+      return '<button type="button" class="msg-fail" data-action="retry-dm" data-cid="' + esc(m.cid || '') + '">' + CG.icon('info') + ' Not sent · Tap to retry</button>';
+    }
+    if (m.status === 'sending') return '<span class="msg-tick sending" aria-label="Sending">' + CG.icon('clock') + '</span>';
+    const st = m.status === 'read' ? 'read' : (m.status === 'delivered' ? 'delivered' : 'sent');
+    const label = st === 'read' ? 'Read' : (st === 'delivered' ? 'Delivered' : 'Sent');
+    return '<span class="msg-tick ' + st + '" aria-label="' + label + '">' + CG.icon(st === 'sent' ? 'check' : 'check-check') + '</span>';
+  }
 
   /* ---------- bubbles ---------- */
   function bubbleHTML(m, chat, contact) {
@@ -6477,7 +6669,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
       if (preview) inner += linkCard(url, preview);
     }
     if (!inner) inner = '<div class="bubble-text">' + esc(m.type || 'Message') + '</div>';
-    const tick = mine ? '<span class="msg-tick ' + esc(m.status || 'sent') + '">' + CG.icon(m.status === 'read' ? 'check-check' : 'check') + '</span>' : '';
+    const tick = tickHTML(m);
     const reactBtn = '<button type="button" class="bubble-more" data-action="msg-menu" data-msg="' + esc(m.id) + '" aria-label="Message options">' + CG.icon('more') + '</button>';
     const reaction = reactionChipsHTML(m);
     const fxClass = fx ? ' fx-' + esc(fx) : '';
@@ -6487,7 +6679,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     const editedMark = parsed.edited ? '<span class="msg-edited"> · edited</span>' : '';
     return '<div class="msg-row ' + (mine ? 'me' : 'them') + '" data-row="' + esc(m.id) + '">' +
       (mine ? reactBtn : '') +
-      '<div class="bubble ' + (mine ? 'me' : 'them') + ' ' + (m.type === 'image' || m.type === 'video' ? 'media' : '') + fxClass + '" data-msg="' + esc(m.id) + '">' +
+      '<div class="bubble ' + (mine ? 'me' : 'them') + ' ' + (m.type === 'image' || m.type === 'video' ? 'media' : '') + (m.status === 'failed' ? 'out-failed ' : m.status === 'sending' ? 'out-sending ' : '') + fxClass + '" data-msg="' + esc(m.id) + '">' +
         fxDecor + inner +
         '<div class="bubble-meta"><span>' + CG.fmtTime(m.ts) + editedMark + '</span>' + tick + '</div>' +
       '</div>' +
@@ -6668,7 +6860,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
   function meetingBubbleHTML(m, chat, contact, meet, mine) {
     const when = new Date(meet.at);
     const dateStr = when.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-    const tick = mine ? '<span class="msg-tick ' + esc(m.status || 'sent') + '">' + CG.icon(m.status === 'read' ? 'check-check' : 'check') + '</span>' : '';
+    const tick = tickHTML(m);
     const reactBtn = '<button type="button" class="bubble-more" data-action="msg-menu" data-msg="' + esc(m.id) + '" aria-label="Message options">' + CG.icon('more') + '</button>';
     const reaction = reactionChipsHTML(m);
     return '<div class="msg-row ' + (mine ? 'me' : 'them') + '" data-row="' + esc(m.id) + '">' +
@@ -6688,7 +6880,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
   }
 
   function cardBubbleHTML(m, card, mine) {
-    const tick = mine ? '<span class="msg-tick ' + esc(m.status || 'sent') + '">' + CG.icon(m.status === 'read' ? 'check-check' : 'check') + '</span>' : '';
+    const tick = tickHTML(m);
     const reactBtn = '<button type="button" class="bubble-more" data-action="msg-menu" data-msg="' + esc(m.id) + '" aria-label="Message options">' + CG.icon('more') + '</button>';
     const reaction = reactionChipsHTML(m);
     const img = card.image ? '<div class="card-img"><img src="' + esc(card.image) + '" alt=""></div>' : '';
@@ -6704,7 +6896,15 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
 
   function messagesHTML(chat, contact) {
     const msgs = chat.messages || [];
-    if (!msgs.length) {
+    const outbox = CG.outboxFor ? CG.outboxFor(chat.id) : [];
+    const pending = outbox.map((e) => ({
+      id: 'out-' + e.cid, cid: e.cid, from: 'me', type: 'text',
+      text: (e.row && (e.row.body || '')) || '', effect: (e.row && e.row.effect) || '',
+      ts: e.ts, unsent: false, status: e.state === 'failed' ? 'failed' : 'sending'
+    }));
+    /* Saved messages first, then messages still waiting to send, in time order. */
+    const list = msgs.concat(pending).sort((a, b) => (a.ts - b.ts) || String(a.id).localeCompare(String(b.id)));
+    if (!list.length) {
       return '<div class="chat-empty"><div class="chat-empty-av">' + CG.avatar(contact, 'xl') + '</div>' +
         '<h3>' + esc(contact.name) + '</h3><p>@' + esc(contact.username) + ' · ' + esc(CG.presenceText(contact)) + '</p>' +
         '<span>Say hello. Your messages are saved to your chat.</span></div>';
@@ -6712,23 +6912,42 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     let html = '';
     let lastDay = '';
     let scamWhy = '';
-    for (let i = msgs.length - 1; i >= 0; i -= 1) {
-      const m = msgs[i];
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
       if (m.from === 'them' && !m.unsent && m.text) { scamWhy = CG.scamCheck ? CG.scamCheck(m.text) : ''; break; }
     }
     if (scamWhy) {
       html += '<div class="scam-alert" role="alert">' + CG.icon('shield') +
         '<span><strong>Scam alert</strong> This message looks suspicious (' + esc(scamWhy) + '). It was checked on this device. Do not share passwords or codes.</span></div>';
     }
-    msgs.forEach((m) => {
+    list.forEach((m) => {
       const label = CG.dayLabel(m.ts);
       if (label !== lastDay) { html += '<div class="day-sep"><span>' + esc(label) + '</span></div>'; lastDay = label; }
       html += bubbleHTML(m, chat, contact);
     });
+    if (chat.typingUntil && chat.typingUntil > Date.now()) {
+      html += '<div class="msg-row them typing-row" id="typingRow"><div class="bubble them typing-bubble" role="status" aria-label="' + esc(contact.name) + ' is typing"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span><span class="typing-text">typing…</span></div></div>';
+    }
     const info = seenRowInfo(chat);
+    if (pending.length) info.show = false;
     html += '<div class="seen-row ' + (info.cls || '') + '" id="seenRow"' + (info.show ? '' : ' hidden') + '>' + esc(info.text) + '</div>';
     return html;
   }
+
+  /* Redraw the typing bubble and header text for the open chat. */
+  CG.paintTyping = function (chatId) {
+    if (CG.route.screen !== 'chat' || CG.route.chatId !== chatId) return;
+    const chat = CG.chatById(chatId);
+    const contact = chat && CG.person(chat.contactId);
+    if (!chat || !contact) return;
+    const typing = Boolean(chat.typingUntil && chat.typingUntil > Date.now());
+    const el = document.getElementById('chatPresence');
+    if (el) el.textContent = typing ? 'typing…' : CG.presenceText(contact);
+    const body = document.getElementById('chatBody');
+    const atBottom = body ? body.scrollHeight - body.scrollTop - body.clientHeight < 120 : true;
+    CG.refreshChat(true);
+    if (typing && atBottom) scrollToBottom();
+  };
 
   CG.refreshChat = function (keepScroll) {
     const chat = CG.chatById(CG.route.chatId);
@@ -6789,7 +7008,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
           '<button type="button" class="icon-btn" data-action="back-to-messages" aria-label="Back to messages">' + CG.icon('chevron-left') + '</button>' +
           '<button type="button" class="chat-who" data-action="open-friend-profile" data-contact="' + esc(contact.id) + '">' +
             CG.avatarWithDot(contact, 'sm') +
-            '<span class="chat-who-text"><strong>' + esc(displayName) + CG.verifiedBadge(contact.id) + CG.plusBadgeHTML(contact.plusBadge) + '</strong><small>' + esc(CG.presenceText(contact)) + '</small></span>' +
+            '<span class="chat-who-text"><strong>' + esc(displayName) + CG.verifiedBadge(contact.id) + CG.plusBadgeHTML(contact.plusBadge) + '</strong><small id="chatPresence">' + esc(chat.typingUntil && chat.typingUntil > Date.now() ? 'typing…' : CG.presenceText(contact)) + '</small></span>' +
           '</button>' +
           '<div class="chat-head-actions">' +
             (blurOn ? '<button type="button" class="icon-btn" data-action="toggle-blur-reveal" aria-label="' + (revealed ? 'Hide messages' : 'Show messages') + '">' + CG.icon(revealed ? 'eye-off' : 'eye') + '</button>' : '') +
@@ -6841,12 +7060,117 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     CG.route = { screen: 'chat', chatId: chat.id };
     CG.renderScreen();
     CG.markChatRead(chat.id);
+    /* Load anything saved while this device was offline, then send waiting messages. */
+    if (CG.hydrate) CG.hydrate().catch(() => {});
+    if (CG.retryOutbox) CG.retryOutbox(chat.id).catch(() => {});
   };
   CG.act('open-chat', async (el) => {
     const chat = CG.chatById(el.dataset.chat);
     if (chat) await CG.openChatWith(chat.contactId);
   });
-  CG.act('back-to-messages', () => { CG.stopChatMedia(); CG.route = { screen: 'messages' }; CG.renderScreen(); });
+  CG.act('back-to-messages', () => { CG.stopTyping(); CG.stopChatMedia(); CG.route = { screen: 'messages' }; CG.renderScreen(); });
+
+  /* ---------- typing indicator: Realtime broadcast, no SQL needed ---------- */
+  let typingInbox = null;
+  let typingInboxUser = '';
+  const typingOut = {};
+  let typingTarget = '';
+  let typingLastSent = 0;
+  let typingStopTimer = 0;
+
+  function typingClient() { return CG.client ? CG.client() : null; }
+  function ensureTypingSub(channel) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (ok) => { if (!done) { done = true; resolve(Boolean(ok)); } };
+      try {
+        channel.subscribe((status) => {
+          if (status === 'SUBSCRIBED') finish(true);
+          else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') finish(false);
+        });
+      } catch (e) { finish(false); }
+      setTimeout(() => finish(false), 5000);
+    });
+  }
+  function dropTypingOut(peerId) {
+    const entry = typingOut[peerId];
+    if (!entry) return;
+    delete typingOut[peerId];
+    try { typingClient().removeChannel(entry.channel); } catch (e) { /* ignore */ }
+  }
+  CG.startTypingInbox = function () {
+    const client = typingClient();
+    const uid = CG.currentId || '';
+    if (!client || !uid) return;
+    if (typingInbox && typingInboxUser === uid) return;
+    CG.stopTypingInbox();
+    typingInboxUser = uid;
+    const ch = client.channel('cognisant-typing-' + uid, { config: { broadcast: { self: false } } });
+    typingInbox = ch;
+    ch.on('broadcast', { event: 'dm-typing' }, (msg) => {
+      const p = msg && msg.payload;
+      if (!p || typeof p !== 'object' || !p.from || p.from === CG.currentId) return;
+      const chat = CG.chatById ? CG.chatById(p.chatId) : null;
+      if (!chat || chat.contactId !== p.from) return;
+      clearTimeout(chat._typingTimer);
+      if (p.typing) {
+        chat.typingUntil = Date.now() + 4000;
+        chat._typingTimer = setTimeout(() => { chat.typingUntil = 0; CG.paintTyping(chat.id); }, 4000);
+      } else {
+        chat.typingUntil = 0;
+      }
+      CG.paintTyping(chat.id);
+    });
+    ensureTypingSub(ch).catch(() => {});
+  };
+  CG.stopTypingInbox = function () {
+    clearTimeout(typingStopTimer);
+    typingTarget = '';
+    typingLastSent = 0;
+    Object.keys(typingOut).forEach(dropTypingOut);
+    if (typingInbox) { try { typingClient().removeChannel(typingInbox); } catch (e) { /* ignore */ } }
+    typingInbox = null;
+    typingInboxUser = '';
+  };
+  function sendTypingSignal(chatId, typing) {
+    const client = typingClient();
+    const uid = CG.currentId || '';
+    const chat = CG.chatById ? CG.chatById(chatId) : null;
+    if (!client || !uid || !chat || !chat.contactId) return;
+    const peerId = chat.contactId;
+    if (!typingOut[peerId]) {
+      const ch = client.channel('cognisant-typing-' + peerId, { config: { broadcast: { self: false } } });
+      typingOut[peerId] = { channel: ch, ready: ensureTypingSub(ch) };
+    }
+    const entry = typingOut[peerId];
+    Promise.resolve(entry.ready).then((ok) => {
+      if (!ok) return null;
+      return entry.channel.send({ type: 'broadcast', event: 'dm-typing', payload: { chatId: chatId, from: uid, typing: Boolean(typing) } });
+    }).catch(() => {});
+  }
+  CG.noteTyping = function (value) {
+    const chat = CG.chatById ? CG.chatById(CG.route.chatId) : null;
+    if (!chat) return;
+    const active = Boolean(String(value || '').trim());
+    const now = Date.now();
+    if (!active) {
+      clearTimeout(typingStopTimer);
+      if (typingTarget === chat.id) { sendTypingSignal(chat.id, false); typingTarget = ''; typingLastSent = 0; }
+      return;
+    }
+    if (typingTarget !== chat.id) { typingTarget = chat.id; typingLastSent = 0; }
+    if (now - typingLastSent > 1500) { sendTypingSignal(chat.id, true); typingLastSent = now; }
+    clearTimeout(typingStopTimer);
+    typingStopTimer = setTimeout(() => {
+      if (typingTarget) { sendTypingSignal(typingTarget, false); typingLastSent = 0; }
+    }, 3000);
+  };
+  CG.stopTyping = function () {
+    clearTimeout(typingStopTimer);
+    if (typingTarget) sendTypingSignal(typingTarget, false);
+    typingTarget = '';
+    typingLastSent = 0;
+  };
 
   /* ---------- sending ---------- */
   let sendingText = false;
@@ -6873,7 +7197,8 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
       const marker = '[[reply:' + JSON.stringify({ id: pendingReply.id, who: pendingReply.who, text: pendingReply.text }) + ']]\n';
       body = marker + text.slice(0, Math.max(1, 2000 - marker.length));
     }
-    const res = await CG.sendMessage(chat.id, { text: body, effect: effect });
+    if (CG.stopTyping) CG.stopTyping();
+    const res = CG.queueChatMessage(chat.id, { text: body, effect: effect });
     sendingText = false;
     if (!res.ok) {
       const cur = document.getElementById('msgInput');
@@ -6893,6 +7218,15 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     scrollToBottom();
   }
   CG.sendChatText = sendText;
+
+  CG.act('retry-dm', async (el) => {
+    const cid = el.dataset.cid || '';
+    if (!cid || !CG.retryOutboxMsg) return;
+    const res = await CG.retryOutboxMsg(cid);
+    refreshChatUI();
+    if (res && !res.ok) CG.toast(res.error || 'Message not sent. Check your connection and try again.', 'info');
+    else scrollToBottom();
+  });
 
   CG.act('attach-media', () => {
     const chat = CG.chatById(CG.route.chatId);
@@ -19032,6 +19366,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     const oldScroller = oldId ? document.getElementById(oldId) : null;
     if (oldScroller) { CG._tabScroll = CG._tabScroll || {}; CG._tabScroll[CG.route.screen] = oldScroller.scrollTop; }
     if (CG.stopChatMedia) CG.stopChatMedia();
+    if (CG.stopTyping) CG.stopTyping();
     CG.closeOverlay(true);
     CG.route = { screen: TABS.includes(tab) ? tab : 'home', chatId: null };
     if (CG.route.screen === 'profile') CG.ui.profileTab = 'videos';
@@ -19051,6 +19386,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     const btn = document.getElementById('sendBtn');
     if (input && btn) btn.classList.toggle('ready', Boolean(input.value.trim()));
     if (CG.updateMeetSuggestion) CG.updateMeetSuggestion(input ? input.value : '');
+    if (CG.noteTyping) CG.noteTyping(input ? input.value : '');
   });
 
   /* ---------- click delegation ---------- */
@@ -19123,7 +19459,7 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (CG.overlay) { if (CG.overlay.dismissible !== false) CG.closeOverlay(false); return; }
-      if (CG.route.screen === 'chat' || CG.route.screen === 'assistant') { if (CG.stopChatMedia) CG.stopChatMedia(); CG.route = { screen: 'messages' }; CG.renderScreen(); }
+      if (CG.route.screen === 'chat' || CG.route.screen === 'assistant') { if (CG.stopTyping) CG.stopTyping(); if (CG.stopChatMedia) CG.stopChatMedia(); CG.route = { screen: 'messages' }; CG.renderScreen(); }
       if (CG.route.screen === 'search' && CG.ui.searchQuery) CG.actions['clear-discover']();
     }
     if (e.key === 'Enter' && e.target && e.target.id === 'msgInput') {
@@ -19251,6 +19587,11 @@ button, a, .grid-tile, .chat-item, .notif-row, .reel, .reel * { -webkit-tap-high
     if (CG.route.screen === 'chat') CG.updateSeenRow();
     else if (CG.route.screen === 'messages') CG.refreshNotesExpiry();
   }, 15000);
+  window.addEventListener('online', () => { if (CG.me() && CG.onReconnect) CG.onReconnect(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !CG.me()) return;
+    if (CG.onVisible) CG.onVisible();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !CG.me() || (CG.call && !CG.call.minimized) || CG.overlay) return;
     if (CG.route.screen === 'chat' && CG.chatById(CG.route.chatId)) CG.markChatSeenIfNeeded(CG.route.chatId);

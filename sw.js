@@ -1,5 +1,5 @@
 /* Cognisant service worker — makes the web app installable and keeps the shell available offline. */
-const CACHE = 'cognisant-pwa-v66';
+const CACHE = 'cognisant-pwa-v67';
 const CORE = ['index.html', 'privacy.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png'];
 
 self.addEventListener('install', (event) => {
